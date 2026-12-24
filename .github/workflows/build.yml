@@ -1,0 +1,177 @@
+name: Build LumeroidFF+
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Get the source
+        run: |
+          fetch() {
+            git init -q "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch -q --depth 1 origin "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            git -C "$1" submodule update -q --init --recursive --depth 1
+          }
+          fetch lemuroid https://github.com/Swordfish90/Lemuroid 4d9b0d35c5e77087e4900b19c4f7f6c863ea1f7a
+          fetch engine https://github.com/Swordfish90/LibretroDroid 45e716fcc632f66161797f0954fa33e056738ed6
+
+      - name: Add 4x and 8x to the app
+        run: |
+          git -C lemuroid apply --unidiff-zero - <<'PATCH'
+          --- a/buildSrc/src/main/java/deps.kt
+          +++ b/buildSrc/src/main/java/deps.kt
+          @@ -169,2 +169 @@
+          -        const val libretrodroid            = "com.github.Swordfish90:LibretroDroid:${versions.libretrodroid}"
+          -//        const val libretrodroid            = "com.swordfish:libretrodroid:unspecified"
+          +        const val libretrodroid            = "com.swordfish:libretrodroid:unspecified"
+          --- a/lemuroid-app/build.gradle.kts
+          +++ b/lemuroid-app/build.gradle.kts
+          @@ -108,3 +108,3 @@
+          -            applicationIdSuffix = ".debug"
+          -            versionNameSuffix = "-DEBUG"
+          -            resValue("string", "lemuroid_name", "LemuroiDebug")
+          +            applicationIdSuffix = ".ffplus"
+          +            versionNameSuffix = "-FF+"
+          +            resValue("string", "lemuroid_name", "LumeroidFF+")
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuActivity.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuActivity.kt
+          @@ -47,0 +48 @@
+          +import com.swordfish.lemuroid.app.shared.game.FastForwardSpeed
+          @@ -80 +81 @@
+          -        val fastForwardEnabled: Boolean,
+          +        val fastForwardSpeed: Int,
+          @@ -119,2 +120,3 @@
+          -                fastForwardEnabled =
+          -                    extras?.getBoolean(GameMenuContract.EXTRA_FAST_FORWARD, false) ?: false,
+          +                fastForwardSpeed =
+          +                    extras?.getInt(GameMenuContract.EXTRA_FAST_FORWARD_SPEED, FastForwardSpeed.NORMAL)
+          +                        ?: FastForwardSpeed.NORMAL,
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuHomeScreen.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuHomeScreen.kt
+          @@ -20,0 +21 @@
+          +import com.swordfish.lemuroid.app.shared.game.FastForwardSpeed
+          @@ -98 +99 @@
+          -            LemuroidSettingsSwitch(
+          +            LemuroidSettingsList(
+          @@ -99,0 +101 @@
+          +                items = FastForwardSpeed.ALL.map { "${it}x" },
+          @@ -106,3 +108,8 @@
+          -                state = rememberMemoryBooleanSettingState(gameMenuRequest.fastForwardEnabled),
+          -                onCheckedChange = {
+          -                    onResult { putExtra(GameMenuContract.RESULT_ENABLE_FAST_FORWARD, it) }
+          +                state =
+          +                    rememberMemoryIntSettingState(
+          +                        FastForwardSpeed.ALL.indexOf(gameMenuRequest.fastForwardSpeed).coerceAtLeast(0),
+          +                    ),
+          +                onItemSelected = { index, _ ->
+          +                    onResult {
+          +                        putExtra(GameMenuContract.RESULT_FAST_FORWARD_SPEED, FastForwardSpeed.ALL[index])
+          +                    }
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/GameMenuContract.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/GameMenuContract.kt
+          @@ -12,0 +13 @@
+          +    const val EXTRA_FAST_FORWARD_SPEED = "EXTRA_FAST_FORWARD_SPEED"
+          @@ -23,0 +25 @@
+          +    const val RESULT_FAST_FORWARD_SPEED = "RESULT_FAST_FORWARD_SPEED"
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameActivity.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameActivity.kt
+          @@ -242,0 +243,4 @@
+          +                this.putExtra(
+          +                    GameMenuContract.EXTRA_FAST_FORWARD_SPEED,
+          +                    LibretroDroidSession.frameSpeed,
+          +                )
+          @@ -413 +417,9 @@
+          -                LibretroDroidSession.frameSpeed = if (fastForwardEnabled) 2 else 1
+          +                baseGameScreenViewModel.setFastForwardEnabled(fastForwardEnabled)
+          +            }
+          +            if (data?.hasExtra(GameMenuContract.RESULT_FAST_FORWARD_SPEED) == true) {
+          +                baseGameScreenViewModel.setFastForwardSpeed(
+          +                    data.getIntExtra(
+          +                        GameMenuContract.RESULT_FAST_FORWARD_SPEED,
+          +                        FastForwardSpeed.NORMAL,
+          +                    ),
+          +                )
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
+          @@ -68,0 +69,3 @@
+          +    // Last speed picked in the menu. Shortcuts and the TV switch turn this one on and off.
+          +    private var preferredFastForwardSpeed = FastForwardSpeed.DEFAULT
+          +
+          @@ -267 +270 @@
+          -            frameSpeed = if (frameSpeed == 1) 2 else 1
+          +            frameSpeed = FastForwardSpeed.toggle(frameSpeed, preferredFastForwardSpeed)
+          @@ -270,0 +274,11 @@
+          +    fun setFastForwardEnabled(enabled: Boolean) {
+          +        LibretroDroidSession.frameSpeed =
+          +            if (enabled) preferredFastForwardSpeed else FastForwardSpeed.NORMAL
+          +    }
+          +
+          +    fun setFastForwardSpeed(speed: Int) {
+          +        if (speed !in FastForwardSpeed.ALL) return
+          +        if (speed > FastForwardSpeed.NORMAL) preferredFastForwardSpeed = speed
+          +        LibretroDroidSession.frameSpeed = speed
+          +    }
+          +
+          --- /dev/null
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/FastForwardSpeed.kt
+          @@ -0,0 +1,13 @@
+          +package com.swordfish.lemuroid.app.shared.game
+          +
+          +object FastForwardSpeed {
+          +    const val NORMAL = 1
+          +    const val DEFAULT = 4
+          +
+          +    val ALL = listOf(NORMAL, 2, DEFAULT, 8)
+          +
+          +    fun toggle(
+          +        current: Int,
+          +        preferred: Int,
+          +    ): Int = if (current > NORMAL) NORMAL else preferred
+          +}
+          PATCH
+
+      - name: Fix the audio overrun in the engine
+        run: |
+          git -C engine apply --unidiff-zero - <<'PATCH'
+          --- a/libretrodroid/src/main/cpp/audio.cpp
+          +++ b/libretrodroid/src/main/cpp/audio.cpp
+          @@ -20,0 +21 @@
+          +#include <algorithm>
+          @@ -117,0 +119,4 @@
+          +    // At high playback speeds a single callback can ask for more than the temporary buffer holds.
+          +    int32_t maxFramesToSubmit = fifoBuffer->getBufferCapacityInFrames() / 2;
+          +    currentFramesToSubmit = std::min(currentFramesToSubmit, maxFramesToSubmit);
+          +
+          PATCH
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Build the engine
+        working-directory: engine
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :libretrodroid:publishToMavenLocal
+
+      - name: Build the app
+        working-directory: lemuroid
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :lemuroid-app:assembleFreeDynamicDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumeroidFF-plus
+          path: lemuroid/lemuroid-app/build/outputs/apk/freeDynamic/debug/*.apk
+          if-no-files-found: error
