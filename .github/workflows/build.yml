@@ -184,6 +184,745 @@ jobs:
           +}
           PATCH
 
+      - name: Add the hold button, save button and speed slider
+        working-directory: lemuroid
+        run: |
+          python3 - <<'SCRIPT'
+          import glob, re
+          P = 'lemuroid-touchinput/src/main/java/com/swordfish/touchinput/radial/layouts/'
+          I = 'import com.swordfish.touchinput.radial.layouts.shared.SecondaryButton'
+          HOLDER = 'SecondaryButtonMenuPlaceholder'
+          for f in glob.glob(P + '*.kt'):
+              n = f[len(P):-3]
+              s = open(f).read()
+              if n in ('BaseLayout', 'DOS'):
+                  continue
+              if n in ('GCN', 'N64', 'Nintendo3DS', 'PSP', 'PSXDualShock'):
+                  s = s.replace(HOLDER, 'SecondaryButtonSaveLeft')
+              else:
+                  s = re.sub(r'( +)SecondaryButtonMenu(|Placeholder)\(settings\)\n', r'\g<0>\1SecondaryButtonSave\2(settings)\n', s)
+                  a = I + ('Menu\n' if n == 'Lynx' else 'MenuPlaceholder\n')
+                  s = s.replace(a, a + I + 'Save\n' + I + 'SavePlaceholder\n')
+                  if n == 'Lynx':
+                      s = s.replace('secondaryDials = {\n', 'secondaryDials = {\n            SecondaryButtonSavePlaceholder(settings)\n', 1)
+              open(f, 'w').write(s)
+          SCRIPT
+          git apply --unidiff-zero - <<'PATCH'
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/game/MobileGameScreen.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/game/MobileGameScreen.kt
+          @@ -34,0 +35 @@
+          +import androidx.compose.ui.AbsoluteAlignment
+          @@ -58,0 +60,2 @@
+          +import com.swordfish.touchinput.radial.layouts.shared.FloatingButtons
+          +import com.swordfish.touchinput.radial.layouts.shared.LocalSaveButtonEnabled
+          @@ -83 +86 @@
+          -        val touchControlsVisibleState = viewModel.isTouchControllerVisible().collectAsState(false)
+          +        val touchControlsVisibleState = viewModel.isTouchControllerVisible().collectAsState(null)
+          @@ -167 +170 @@
+          -                        touchControlsVisibleState.value
+          +                        touchControlsVisibleState.value == true
+          @@ -170 +173,4 @@
+          -                    CompositionLocalProvider(LocalLemuroidPadTheme provides LemuroidPadTheme()) {
+          +                    CompositionLocalProvider(
+          +                        LocalLemuroidPadTheme provides LemuroidPadTheme(),
+          +                        LocalSaveButtonEnabled provides viewModel.supportsStates,
+          +                    ) {
+          @@ -203,0 +210,21 @@
+          +
+          +            if (touchControlsVisibleState.value == false) {
+          +                CompositionLocalProvider(
+          +                    LocalLemuroidPadTheme provides LemuroidPadTheme(),
+          +                    LocalSaveButtonEnabled provides viewModel.supportsStates,
+          +                ) {
+          +                    Box(
+          +                        modifier =
+          +                            Modifier
+          +                                .fillMaxSize()
+          +                                .windowInsetsPadding(WindowInsets.displayCutout)
+          +                                .padding(4.dp),
+          +                    ) {
+          +                        FloatingButtons(
+          +                            modifier = Modifier.align(AbsoluteAlignment.BottomRight),
+          +                            vertical = isLandscape,
+          +                        )
+          +                        HoldFeedback(modifier = Modifier.align(Alignment.Center), viewModel = viewModel)
+          +                    }
+          +                }
+          +            }
+          @@ -207,0 +235,21 @@
+          +@Composable
+          +private fun HoldFeedback(
+          +    modifier: Modifier = Modifier,
+          +    viewModel: BaseGameScreenViewModel,
+          +) {
+          +    val menuPressed = viewModel.isMenuPressed().collectAsState(false)
+          +    val savePressed = viewModel.isSavePressed().collectAsState(false)
+          +    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+          +        LemuroidButtonPressFeedback(
+          +            pressed = menuPressed.value,
+          +            animationDurationMillis = MENU_LOADING_ANIMATION_MILLIS,
+          +            icon = R.drawable.button_menu,
+          +        )
+          +        LemuroidButtonPressFeedback(
+          +            pressed = savePressed.value,
+          +            animationDurationMillis = MENU_LOADING_ANIMATION_MILLIS,
+          +            icon = R.drawable.button_save,
+          +        )
+          +    }
+          +}
+          +
+          @@ -227 +274,0 @@
+          -    val menuPressed = viewModel.isMenuPressed().collectAsState(false)
+          @@ -232,5 +279 @@
+          -        LemuroidButtonPressFeedback(
+          -            pressed = menuPressed.value,
+          -            animationDurationMillis = MENU_LOADING_ANIMATION_MILLIS,
+          -            icon = R.drawable.button_menu,
+          -        )
+          +        HoldFeedback(viewModel = viewModel)
+          --- /dev/null
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/FastForwardSlider.kt
+          @@ -0,0 +1,74 @@
+          +package com.swordfish.lemuroid.app.mobile.feature.gamemenu
+          +
+          +import androidx.compose.foundation.layout.Box
+          +import androidx.compose.material3.Icon
+          +import androidx.compose.material3.ListItemDefaults
+          +import androidx.compose.material3.MaterialTheme
+          +import androidx.compose.material3.Text
+          +import androidx.compose.runtime.Composable
+          +import androidx.compose.ui.Modifier
+          +import androidx.compose.ui.focus.FocusDirection
+          +import androidx.compose.ui.graphics.Color
+          +import androidx.compose.ui.input.key.Key
+          +import androidx.compose.ui.input.key.KeyEventType
+          +import androidx.compose.ui.input.key.key
+          +import androidx.compose.ui.input.key.onPreviewKeyEvent
+          +import androidx.compose.ui.input.key.type
+          +import androidx.compose.ui.platform.LocalFocusManager
+          +import androidx.compose.ui.res.painterResource
+          +import androidx.compose.ui.res.stringResource
+          +import com.alorma.compose.settings.ui.SettingsSlider
+          +import com.swordfish.lemuroid.R
+          +import com.swordfish.lemuroid.app.mobile.shared.compose.utils.saveFocus
+          +import com.swordfish.lemuroid.app.shared.game.FastForwardSpeed
+          +import kotlin.math.roundToInt
+          +
+          +@Composable
+          +fun FastForwardSlider(
+          +    speed: Int,
+          +    onSpeedChange: (Int) -> Unit,
+          +) {
+          +    val focusManager = LocalFocusManager.current
+          +
+          +    fun update(value: Int) = onSpeedChange(value.coerceIn(FastForwardSpeed.NORMAL, FastForwardSpeed.MAX))
+          +
+          +    // Left and right change the speed, up and down keep moving through the menu.
+          +    fun onDirection(key: Key): Boolean {
+          +        when (key) {
+          +            Key.DirectionLeft -> update(speed - 1)
+          +            Key.DirectionRight -> update(speed + 1)
+          +            Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+          +            Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+          +            else -> return false
+          +        }
+          +        return true
+          +    }
+          +
+          +    Box(
+          +        modifier =
+          +            Modifier
+          +                .saveFocus()
+          +                .onPreviewKeyEvent { it.type == KeyEventType.KeyDown && onDirection(it.key) },
+          +    ) {
+          +        SettingsSlider(
+          +            title = { Text(text = stringResource(id = R.string.game_menu_fast_forward)) },
+          +            subtitle = { Text(text = "${speed}x", style = MaterialTheme.typography.headlineSmall) },
+          +            icon = {
+          +                Icon(
+          +                    painterResource(R.drawable.ic_menu_fast_forward),
+          +                    contentDescription = stringResource(id = R.string.game_menu_fast_forward),
+          +                )
+          +            },
+          +            value = speed.toFloat(),
+          +            onValueChange = { update(it.roundToInt()) },
+          +            valueRange = FastForwardSpeed.NORMAL.toFloat()..FastForwardSpeed.MAX.toFloat(),
+          +            steps = FastForwardSpeed.MAX - FastForwardSpeed.NORMAL - 1,
+          +            enabled = true,
+          +            colors =
+          +                ListItemDefaults.colors(
+          +                    containerColor = Color.Transparent,
+          +                    disabledContainerColor = Color.Transparent,
+          +                ),
+          +        )
+          +    }
+          +}
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuActivity.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuActivity.kt
+          @@ -26,0 +27 @@
+          +import androidx.compose.runtime.mutableIntStateOf
+          @@ -73,0 +75,3 @@
+          +    private var initialFastForwardSpeed = FastForwardSpeed.NORMAL
+          +    private val fastForwardSpeed = mutableIntStateOf(FastForwardSpeed.NORMAL)
+          +
+          @@ -136,0 +141,3 @@
+          +        initialFastForwardSpeed = gameMenuRequest.fastForwardSpeed
+          +        fastForwardSpeed.intValue = initialFastForwardSpeed
+          +
+          @@ -182 +189,7 @@
+          -                        GameMenuHomeScreen(navController, gameMenuRequest, ::onResult)
+          +                        GameMenuHomeScreen(
+          +                            navController = navController,
+          +                            gameMenuRequest = gameMenuRequest,
+          +                            fastForwardSpeed = fastForwardSpeed.intValue,
+          +                            onFastForwardSpeedChange = { fastForwardSpeed.intValue = it },
+          +                            onResult = ::onResult,
+          +                        )
+          @@ -233,0 +247,3 @@
+          +        if (fastForwardSpeed.intValue != initialFastForwardSpeed) {
+          +            resultIntent.putExtra(GameMenuContract.RESULT_FAST_FORWARD_SPEED, fastForwardSpeed.intValue)
+          +        }
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuHomeScreen.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/gamemenu/GameMenuHomeScreen.kt
+          @@ -21 +20,0 @@
+          -import com.swordfish.lemuroid.app.shared.game.FastForwardSpeed
+          @@ -30,0 +30,2 @@
+          +    fastForwardSpeed: Int,
+          +    onFastForwardSpeedChange: (Int) -> Unit,
+          @@ -99,19 +100 @@
+          -            LemuroidSettingsList(
+          -                title = { Text(text = stringResource(id = R.string.game_menu_fast_forward)) },
+          -                items = FastForwardSpeed.ALL.map { "${it}x" },
+          -                icon = {
+          -                    Icon(
+          -                        painterResource(R.drawable.ic_menu_fast_forward),
+          -                        contentDescription = stringResource(id = R.string.game_menu_fast_forward),
+          -                    )
+          -                },
+          -                state =
+          -                    rememberMemoryIntSettingState(
+          -                        FastForwardSpeed.ALL.indexOf(gameMenuRequest.fastForwardSpeed).coerceAtLeast(0),
+          -                    ),
+          -                onItemSelected = { index, _ ->
+          -                    onResult {
+          -                        putExtra(GameMenuContract.RESULT_FAST_FORWARD_SPEED, FastForwardSpeed.ALL[index])
+          -                    }
+          -                },
+          -            )
+          +            FastForwardSlider(speed = fastForwardSpeed, onSpeedChange = onFastForwardSpeedChange)
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameActivity.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameActivity.kt
+          @@ -93,0 +94 @@
+          +    private var menuOpen = false
+          @@ -206 +207 @@
+          -        if (currentState.session != SessionState.Ready || currentState.busy) {
+          +        if (menuOpen || currentState.session != SessionState.Ready || currentState.busy) {
+          @@ -250,0 +252 @@
+          +        menuOpen = true
+          @@ -287,0 +290 @@
+          +                    is GameViewModelSideEffects.UiEffect.SaveToSlot -> baseGameScreenViewModel.saveSlotWithMessage(it.index)
+          @@ -386,0 +390 @@
+          +            menuOpen = false
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
+          @@ -9,0 +10 @@
+          +import com.swordfish.lemuroid.R
+          @@ -239,0 +241,4 @@
+          +    fun isSavePressed(): Flow<Boolean> = touchControls.isSavePressed()
+          +
+          +    val supportsStates: Boolean get() = systemCoreConfig.statesSupported
+          +
+          @@ -245,0 +251,13 @@
+          +    fun saveSlotWithMessage(index: Int) {
+          +        if (!supportsStates) return
+          +        withLoading {
+          +            val message =
+          +                runCatching { saves.saveSlot(index) }
+          +                    .fold(
+          +                        { appContext.getString(R.string.game_toast_slot_saved, (index + 1).toString()) },
+          +                        { appContext.getString(R.string.game_loader_error_save) },
+          +                    )
+          +            sideEffects.showToast(message)
+          +        }
+          +    }
+          +
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/FastForwardSpeed.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/FastForwardSpeed.kt
+          @@ -5,0 +6 @@
+          +    const val MAX = 8
+          @@ -7 +8 @@
+          -    val ALL = listOf(NORMAL, 2, DEFAULT, 8)
+          +    val ALL = (NORMAL..MAX).toList()
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelInput.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelInput.kt
+          @@ -15,0 +16 @@
+          +import com.swordfish.lemuroid.app.shared.settings.GameShortcut
+          @@ -20 +20,0 @@
+          -import com.swordfish.lemuroid.common.kotlin.NTuple4
+          @@ -34,0 +35,2 @@
+          +import kotlinx.coroutines.Job
+          +import kotlinx.coroutines.delay
+          @@ -37,0 +40 @@
+          +import kotlinx.coroutines.flow.collectLatest
+          @@ -69,0 +73,5 @@
+          +    private val shortcutTracker = ShortcutTracker<GameShortcutType>()
+          +    private val gameKeysDown = mutableMapOf<Int, Int>()
+          +    private val menuHeld = MutableStateFlow(false)
+          +    private var holdJob: Job? = null
+          +
+          @@ -302,2 +309,0 @@
+          -        val pressedKeys = mutableSetOf<Int>()
+          -
+          @@ -308,2 +313,0 @@
+          -                .map { Triple(it.device, it.action, it.keyCode) }
+          -                .distinctUntilChanged()
+          @@ -311 +315 @@
+          -        val combinedObservable =
+          +        val settings =
+          @@ -316,2 +320 @@
+          -                filteredKeyEvents,
+          -                ::NTuple4,
+          +                ::Triple,
+          @@ -320,13 +323,11 @@
+          -        combinedObservable
+          -            .onStart { pressedKeys.clear() }
+          -            .onCompletion { pressedKeys.clear() }
+          -            .safeCollect { (shortcuts, ports, bindings, event) ->
+          -                val (device, action, keyCode) = event
+          -                val port = ports(device)
+          -                val bindKeyCode = bindings(device)[InputKey(keyCode)]?.keyCode ?: keyCode
+          -
+          -                if (port == 0) {
+          -                    if (bindKeyCode == KeyEvent.KEYCODE_BUTTON_MODE && action == KeyEvent.ACTION_DOWN) {
+          -                        sideEffects.showMenu(tilt, this)
+          -                        return@safeCollect
+          -                    }
+          +        settings
+          +            .onStart { releaseGamePadKeys() }
+          +            .onCompletion { releaseGamePadKeys() }
+          +            .collectLatest { (shortcuts, ports, bindings) ->
+          +                filteredKeyEvents.safeCollect { event ->
+          +                    val port = ports(event.device) ?: return@safeCollect
+          +                    val bindKeyCode = bindings(event.device)[InputKey(event.keyCode)]?.keyCode ?: event.keyCode
+          +                    handleGamePadKey(event, port, bindKeyCode, shortcuts[event.device].orEmpty())
+          +                }
+          +            }
+          +    }
+          @@ -334,5 +335,11 @@
+          -                    if (action == KeyEvent.ACTION_DOWN) {
+          -                        pressedKeys.add(keyCode)
+          -                    } else if (action == KeyEvent.ACTION_UP) {
+          -                        pressedKeys.remove(keyCode)
+          -                    }
+          +    private fun handleGamePadKey(
+          +        event: KeyEvent,
+          +        port: Int,
+          +        bindKeyCode: Int,
+          +        shortcuts: List<GameShortcut>,
+          +    ) {
+          +        if (port == 0) {
+          +            if (bindKeyCode == KeyEvent.KEYCODE_BUTTON_MODE && event.action == KeyEvent.ACTION_DOWN) {
+          +                triggerShortcut(GameShortcutType.MENU)
+          +                return
+          +            }
+          @@ -340,11 +347,9 @@
+          -                    shortcuts[device]?.forEach { shortcut ->
+          -                        if (shortcut.keys.isNotEmpty() && pressedKeys.containsAll(shortcut.keys)) {
+          -                            when (shortcut.type) {
+          -                                GameShortcutType.MENU -> sideEffects.showMenu(tilt, this)
+          -                                GameShortcutType.QUICK_LOAD -> sideEffects.loadQuickSave()
+          -                                GameShortcutType.QUICK_SAVE -> sideEffects.saveQuickSave()
+          -                                GameShortcutType.TOGGLE_FAST_FORWARD -> sideEffects.toggleFastForward()
+          -                            }
+          -                            return@safeCollect
+          -                        }
+          -                    }
+          +            val result =
+          +                when (event.action) {
+          +                    KeyEvent.ACTION_DOWN ->
+          +                        shortcutTracker.onKeyDown(
+          +                            event.keyCode,
+          +                            shortcuts.map { ShortcutTracker.Shortcut(it.type, it.keys) },
+          +                        )
+          +                    KeyEvent.ACTION_UP -> shortcutTracker.onKeyUp(event.keyCode)
+          +                    else -> ShortcutTracker.Result.None
+          @@ -353,2 +358,5 @@
+          -                port?.let {
+          -                    LibretroDroidSession.sendKeyEvent(action, bindKeyCode, it)
+          +            when (result) {
+          +                is ShortcutTracker.Result.Fire -> {
+          +                    cancelHold()
+          +                    triggerShortcut(result.type)
+          +                    return
+          @@ -355,0 +364,3 @@
+          +                is ShortcutTracker.Result.StartHold -> startHold(result.type)
+          +                ShortcutTracker.Result.CancelHold -> cancelHold()
+          +                ShortcutTracker.Result.None -> {}
+          @@ -356,0 +368,52 @@
+          +
+          +            if (event.action == KeyEvent.ACTION_DOWN) {
+          +                gameKeysDown[event.keyCode] = bindKeyCode
+          +            } else if (event.action == KeyEvent.ACTION_UP) {
+          +                gameKeysDown.remove(event.keyCode)
+          +            }
+          +        }
+          +
+          +        LibretroDroidSession.sendKeyEvent(event.action, bindKeyCode, port)
+          +    }
+          +
+          +    private fun startHold(type: GameShortcutType) {
+          +        holdJob?.cancel()
+          +        menuHeld.value = type == GameShortcutType.MENU
+          +        holdJob =
+          +            scope.launch {
+          +                delay(GameViewModelTouchControls.MENU_LOADING_ANIMATION_MILLIS.toLong())
+          +                menuHeld.value = false
+          +                triggerShortcut(type)
+          +            }
+          +    }
+          +
+          +    private fun cancelHold() {
+          +        holdJob?.cancel()
+          +        holdJob = null
+          +        menuHeld.value = false
+          +    }
+          +
+          +    private fun triggerShortcut(type: GameShortcutType) {
+          +        when (type) {
+          +            GameShortcutType.MENU -> {
+          +                // The menu receives the release of these buttons, so the game would never see it.
+          +                releaseGamePadKeys()
+          +                sideEffects.showMenu(tilt, this)
+          +            }
+          +            GameShortcutType.QUICK_LOAD -> sideEffects.loadQuickSave()
+          +            GameShortcutType.QUICK_SAVE -> sideEffects.saveQuickSave()
+          +            GameShortcutType.TOGGLE_FAST_FORWARD -> sideEffects.toggleFastForward()
+          +        }
+          +    }
+          +
+          +    private fun releaseGamePadKeys() {
+          +        shortcutTracker.reset()
+          +        gameKeysDown.values.forEach { LibretroDroidSession.sendKeyEvent(KeyEvent.ACTION_UP, it, 0) }
+          +        gameKeysDown.clear()
+          +    }
+          +
+          +    fun isMenuHeld(): Flow<Boolean> = menuHeld
+          +
+          +    override fun onPause(owner: LifecycleOwner) {
+          +        cancelHold()
+          +        releaseGamePadKeys()
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelSideEffects.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelSideEffects.kt
+          @@ -34,0 +35,4 @@
+          +
+          +        data class SaveToSlot(
+          +            val index: Int,
+          +        ) : UiEffect
+          @@ -82,0 +87,6 @@
+          +    fun saveToSlot(index: Int) {
+          +        scope.launch {
+          +            uiEffects.send(UiEffect.SaveToSlot(index))
+          +        }
+          +    }
+          +
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelTouchControls.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelTouchControls.kt
+          @@ -48,0 +49 @@
+          +    private val savePressed = MutableStateFlow(false)
+          @@ -52,0 +54 @@
+          +    private var savingJob: Job? = null
+          @@ -122 +124,9 @@
+          -        events.forEach { event ->
+          +        val saveEvent =
+          +            events
+          +                .filterIsInstance<InputEvent.Button>()
+          +                .firstOrNull { it.id == ComposeTouchLayouts.KEYCODE_SAVE_STATE }
+          +        if (saveEvent != null) {
+          +            onSavePressed(saveEvent.pressed)
+          +        }
+          +
+          +        events.filterNot { it is InputEvent.Button && it.id == ComposeTouchLayouts.KEYCODE_SAVE_STATE }.forEach { event ->
+          @@ -155 +165,17 @@
+          -    fun isMenuPressed(): Flow<Boolean> = menuPressed
+          +    private fun onSavePressed(pressed: Boolean) {
+          +        savePressed.value = pressed
+          +        savingJob?.cancel()
+          +        savingJob =
+          +            if (pressed) {
+          +                scope.launch {
+          +                    delay(MENU_LOADING_ANIMATION_MILLIS.toLong())
+          +                    sideEffects.saveToSlot(SAVE_BUTTON_SLOT)
+          +                }
+          +            } else {
+          +                null
+          +            }
+          +    }
+          +
+          +    fun isMenuPressed(): Flow<Boolean> = combine(menuPressed, inputs.isMenuHeld()) { touch, gamePad -> touch || gamePad }
+          +
+          +    fun isSavePressed(): Flow<Boolean> = savePressed
+          @@ -214,0 +241,3 @@
+          +
+          +        // Zero based, this is slot 4 in the menu.
+          +        const val SAVE_BUTTON_SLOT = 3
+          --- /dev/null
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/ShortcutTracker.kt
+          @@ -0,0 +1,66 @@
+          +package com.swordfish.lemuroid.app.shared.game.viewmodel
+          +
+          +/**
+          + * Decides when gamepad shortcuts fire. Combos fire as soon as their last button goes down, single
+          + * buttons have to be held. Buttons have to be pressed again before a shortcut can fire twice.
+          + */
+          +class ShortcutTracker<T> {
+          +    data class Shortcut<T>(
+          +        val type: T,
+          +        val keys: Set<Int>,
+          +    )
+          +
+          +    sealed interface Result<out T> {
+          +        data object None : Result<Nothing>
+          +
+          +        data object CancelHold : Result<Nothing>
+          +
+          +        data class StartHold<T>(
+          +            val type: T,
+          +        ) : Result<T>
+          +
+          +        data class Fire<T>(
+          +            val type: T,
+          +        ) : Result<T>
+          +    }
+          +
+          +    private val pressed = mutableSetOf<Int>()
+          +    private var heldKey: Int? = null
+          +
+          +    fun onKeyDown(
+          +        key: Int,
+          +        shortcuts: List<Shortcut<T>>,
+          +    ): Result<T> {
+          +        if (!pressed.add(key)) return Result.None
+          +
+          +        val combo = shortcuts.firstOrNull { it.keys.size > 1 && key in it.keys && pressed.containsAll(it.keys) }
+          +        if (combo != null) {
+          +            heldKey = null
+          +            return Result.Fire(combo.type)
+          +        }
+          +
+          +        val hold = shortcuts.firstOrNull { it.keys.size == 1 && key in it.keys } ?: return Result.None
+          +        // Two hold buttons at the same time are ambiguous, so neither of them fires.
+          +        if (heldKey != null) {
+          +            heldKey = null
+          +            return Result.CancelHold
+          +        }
+          +        heldKey = key
+          +        return Result.StartHold(hold.type)
+          +    }
+          +
+          +    fun onKeyUp(key: Int): Result<T> {
+          +        pressed.remove(key)
+          +        if (heldKey != key) return Result.None
+          +        heldKey = null
+          +        return Result.CancelHold
+          +    }
+          +
+          +    /** Forgets every button and returns the ones that were down. */
+          +    fun reset(): Set<Int> {
+          +        val released = pressed.toSet()
+          +        pressed.clear()
+          +        heldKey = null
+          +        return released
+          +    }
+          +}
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/ShortcutBindingUpdater.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/ShortcutBindingUpdater.kt
+          @@ -19 +19 @@
+          -    private var firstKeyCodeInCombo: Int? = null
+          +    private val pressedKeyCodes = mutableListOf<Int>()
+          @@ -25 +25 @@
+          -        context.getString(R.string.shortcut_binding_update_description, extras.device.name)
+          +        context.getString(R.string.shortcut_binding_update_description_hold, extras.device.name)
+          @@ -34 +34,7 @@
+          -    private fun onKeyDown(event: KeyEvent): Boolean = isTargetedDevice(event.device)
+          +    private fun onKeyDown(event: KeyEvent): Boolean {
+          +        if (!isTargetedDevice(event.device)) return false
+          +        if (event.repeatCount == 0 && pressedKeyCodes.size < 2 && event.keyCode !in pressedKeyCodes) {
+          +            pressedKeyCodes.add(event.keyCode)
+          +        }
+          +        return true
+          +    }
+          @@ -35,0 +42 @@
+          +    // One button on its own is saved as a pair with itself, and has to be held in game.
+          @@ -37,0 +45 @@
+          +        if (event.keyCode !in pressedKeyCodes) return false
+          @@ -39,11 +47,4 @@
+          -        if (firstKeyCodeInCombo == null) {
+          -            firstKeyCodeInCombo = event.keyCode
+          -            return false // wait for second key
+          -        } else {
+          -            if (firstKeyCodeInCombo == event.keyCode) return false // ignore same key press
+          -            val combo = Pair(InputKey(firstKeyCodeInCombo!!), InputKey(event.keyCode))
+          -            // TODO runBlocking here should go away.
+          -            runBlocking {
+          -                inputDeviceManager.updateShortcutBinding(event.device, extras.shortcutType, combo)
+          -            }
+          -            return true
+          +        val combo = Pair(InputKey(pressedKeyCodes.first()), InputKey(pressedKeyCodes.last()))
+          +        // TODO runBlocking here should go away.
+          +        runBlocking {
+          +            inputDeviceManager.updateShortcutBinding(event.device, extras.shortcutType, combo)
+          @@ -50,0 +52 @@
+          +        return true
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/settings/GameShortcut.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/settings/GameShortcut.kt
+          @@ -11 +11,4 @@
+          -    val name: String = keys.joinToString(" + ") { InputKey(it).displayName() }
+          +    val name: String =
+          +        keys
+          +            .joinToString(" + ") { InputKey(it).displayName() }
+          +            .let { if (keys.size == 1) "Hold $it" else it }
+          --- a/lemuroid-app/src/main/res/values/strings.xml
+          +++ b/lemuroid-app/src/main/res/values/strings.xml
+          @@ -145,0 +146 @@
+          +    <string name="game_toast_slot_saved">Saved to slot %1$s</string>
+          @@ -199,0 +201 @@
+          +    <string name="shortcut_binding_update_description_hold">Press and release one button on your \"%1$s\" to use it as a hold button, or press two buttons together for a combo</string>
+          --- a/lemuroid-touchinput/src/main/java/com/swordfish/touchinput/radial/layouts/shared/Controls.kt
+          +++ b/lemuroid-touchinput/src/main/java/com/swordfish/touchinput/radial/layouts/shared/Controls.kt
+          @@ -5,0 +6 @@
+          +import androidx.compose.runtime.compositionLocalOf
+          @@ -104,0 +106,40 @@
+          +/** Sits right next to the menu button. */
+          +context(PadKitScope, LayoutRadialSecondaryDialsScope)
+          +@Composable
+          +fun SecondaryButtonSave(settings: TouchControllerSettingsManager.Settings) {
+          +    SaveButton(Modifier.radialPosition(-90f + 2f * settings.rotation * TouchControllerSettingsManager.MAX_ROTATION))
+          +}
+          +
+          +/** Keeps the left pad aligned with a right pad that has a save button. */
+          +context(PadKitScope, LayoutRadialSecondaryDialsScope)
+          +@Composable
+          +fun SecondaryButtonSavePlaceholder(settings: TouchControllerSettingsManager.Settings) {
+          +    Box(
+          +        modifier =
+          +            Modifier.radialPosition(
+          +                -90f - 2f * settings.rotation * TouchControllerSettingsManager.MAX_ROTATION,
+          +            ),
+          +    )
+          +}
+          +
+          +/** Mirrors the menu button, for pads where the right analog takes the space next to it. */
+          +context(PadKitScope, LayoutRadialSecondaryDialsScope)
+          +@Composable
+          +fun SecondaryButtonSaveLeft(settings: TouchControllerSettingsManager.Settings) {
+          +    SaveButton(Modifier.radialPosition(-120f - 2f * settings.rotation * TouchControllerSettingsManager.MAX_ROTATION))
+          +}
+          +
+          +context(PadKitScope, LayoutRadialSecondaryDialsScope)
+          +@Composable
+          +private fun SaveButton(modifier: Modifier) {
+          +    if (LocalSaveButtonEnabled.current) {
+          +        LemuroidControlButton(
+          +            modifier = modifier,
+          +            id = Id.Key(ComposeTouchLayouts.KEYCODE_SAVE_STATE),
+          +            icon = R.drawable.button_save,
+          +        )
+          +    } else {
+          +        Box(modifier = modifier)
+          +    }
+          +}
+          +
+          @@ -151,0 +193,3 @@
+          +/** False for cores which do not support save states. */
+          +val LocalSaveButtonEnabled = compositionLocalOf { true }
+          +
+          @@ -157,0 +202,3 @@
+          +
+          +    // Handled by the app and never sent to the game.
+          +    const val KEYCODE_SAVE_STATE = KeyEvent.KEYCODE_MEDIA_RECORD
+          --- /dev/null
+          +++ b/lemuroid-touchinput/src/main/java/com/swordfish/touchinput/radial/layouts/shared/FloatingButtons.kt
+          @@ -0,0 +1,63 @@
+          +package com.swordfish.touchinput.radial.layouts.shared
+          +
+          +import android.view.KeyEvent
+          +import androidx.compose.foundation.layout.Box
+          +import androidx.compose.foundation.layout.Column
+          +import androidx.compose.foundation.layout.Row
+          +import androidx.compose.foundation.layout.padding
+          +import androidx.compose.foundation.layout.size
+          +import androidx.compose.runtime.Composable
+          +import androidx.compose.ui.Modifier
+          +import androidx.compose.ui.unit.dp
+          +import com.swordfish.touchinput.controller.R
+          +import com.swordfish.touchinput.radial.LocalLemuroidPadTheme
+          +import com.swordfish.touchinput.radial.ui.LemuroidButtonForeground
+          +import com.swordfish.touchinput.radial.ui.LemuroidControlBackground
+          +import gg.padkit.PadKitScope
+          +import gg.padkit.controls.ControlButton
+          +import gg.padkit.ids.Id
+          +
+          +/** Save and menu buttons which stay on screen when a gamepad replaces the touch controls. */
+          +@Composable
+          +fun PadKitScope.FloatingButtons(
+          +    modifier: Modifier = Modifier,
+          +    vertical: Boolean,
+          +) {
+          +    if (vertical) {
+          +        Column(modifier) {
+          +            FloatingSaveButton()
+          +            FloatingMenuButton()
+          +        }
+          +    } else {
+          +        Row(modifier) {
+          +            FloatingSaveButton()
+          +            FloatingMenuButton()
+          +        }
+          +    }
+          +}
+          +
+          +@Composable
+          +private fun PadKitScope.FloatingSaveButton() {
+          +    if (LocalSaveButtonEnabled.current) {
+          +        FloatingButton(ComposeTouchLayouts.KEYCODE_SAVE_STATE, R.drawable.button_save)
+          +    }
+          +}
+          +
+          +@Composable
+          +private fun PadKitScope.FloatingMenuButton() {
+          +    FloatingButton(KeyEvent.KEYCODE_BUTTON_MODE, R.drawable.button_menu)
+          +}
+          +
+          +@Composable
+          +private fun PadKitScope.FloatingButton(
+          +    keyCode: Int,
+          +    icon: Int,
+          +) {
+          +    Box(modifier = Modifier.size(60.dp).padding(LocalLemuroidPadTheme.current.padding)) {
+          +        ControlButton(
+          +            id = Id.Key(keyCode),
+          +            foreground = { LemuroidButtonForeground(pressed = it, icon = icon) },
+          +            background = { LemuroidControlBackground() },
+          +        )
+          +    }
+          +}
+          --- /dev/null
+          +++ b/lemuroid-touchinput/src/main/res/drawable/button_save.xml
+          @@ -0,0 +1,12 @@
+          +<vector xmlns:android="http://schemas.android.com/apk/res/android"
+          +    android:width="24dp"
+          +    android:height="24dp"
+          +    android:viewportWidth="24.0"
+          +    android:viewportHeight="24.0">
+          +
+          +    <path
+          +        android:fillColor="#fff"
+          +        android:fillType="evenOdd"
+          +        android:pathData="M5,3h12l4,4v12c0,1.1 -0.9,2 -2,2H5c-1.1,0 -2,-0.9 -2,-2V5c0,-1.1 0.9,-2 2,-2zM6,5v5h9V5zM12,12.5a3,3 0,1 0,0 6a3,3 0,1 0,0 -6z"/>
+          +
+          +</vector>
+          PATCH
+
       - name: Fix the audio overrun in the engine
         run: |
           git -C engine apply --unidiff-zero - <<'PATCH'
