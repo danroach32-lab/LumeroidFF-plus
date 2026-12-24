@@ -102,25 +102,70 @@ jobs:
           +                )
           --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
           +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/BaseGameScreenViewModel.kt
-          @@ -68,0 +69,3 @@
-          +    // Last speed picked in the menu. Shortcuts and the TV switch turn this one on and off.
-          +    private var preferredFastForwardSpeed = FastForwardSpeed.DEFAULT
+          @@ -68,0 +69,2 @@
+          +    private val fastForwardMemory = FastForwardMemory(appContext, game)
           +
-          @@ -267 +270 @@
-          -            frameSpeed = if (frameSpeed == 1) 2 else 1
-          +            frameSpeed = FastForwardSpeed.toggle(frameSpeed, preferredFastForwardSpeed)
-          @@ -270,0 +274,11 @@
-          +    fun setFastForwardEnabled(enabled: Boolean) {
+          @@ -146,0 +149,4 @@
+          +        val initialSpeed = withContext(Dispatchers.IO) { fastForwardMemory.last }
           +        LibretroDroidSession.frameSpeed =
-          +            if (enabled) preferredFastForwardSpeed else FastForwardSpeed.NORMAL
+          +            if (system.fastForwardSupport) initialSpeed else FastForwardSpeed.NORMAL
+          +
+          @@ -266,3 +272,13 @@
+          -        LibretroDroidSession.apply {
+          -            frameSpeed = if (frameSpeed == 1) 2 else 1
+          -        }
+          +        setFastForwardSpeed(
+          +            FastForwardSpeed.toggle(LibretroDroidSession.frameSpeed, fastForwardMemory.preferred),
+          +        )
+          +    }
+          +
+          +    fun setFastForwardEnabled(enabled: Boolean) {
+          +        setFastForwardSpeed(if (enabled) fastForwardMemory.preferred else FastForwardSpeed.NORMAL)
           +    }
           +
           +    fun setFastForwardSpeed(speed: Int) {
           +        if (speed !in FastForwardSpeed.ALL) return
-          +        if (speed > FastForwardSpeed.NORMAL) preferredFastForwardSpeed = speed
           +        LibretroDroidSession.frameSpeed = speed
+          +        fastForwardMemory.save(speed)
+          --- /dev/null
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/FastForwardMemory.kt
+          @@ -0,0 +1,36 @@
+          +package com.swordfish.lemuroid.app.shared.game
+          +
+          +import android.content.Context
+          +import com.swordfish.lemuroid.lib.library.db.entity.Game
+          +
+          +/** Remembers the fast-forward speed of each game. Only used by the game process. */
+          +class FastForwardMemory(
+          +    context: Context,
+          +    game: Game,
+          +) {
+          +    private val preferences by lazy {
+          +        context.getSharedPreferences("fast_forward_speeds", Context.MODE_PRIVATE)
+          +    }
+          +    private val gameKey = "${game.systemId}/${game.fileName}"
+          +    private val lastKey = "$gameKey/last"
+          +    private val preferredKey = "$gameKey/preferred"
+          +
+          +    /** The speed the game was last left at. */
+          +    val last: Int
+          +        get() = read(lastKey, FastForwardSpeed.NORMAL)
+          +
+          +    /** The last speed above normal, used by shortcuts and the TV switch. */
+          +    val preferred: Int
+          +        get() = read(preferredKey, FastForwardSpeed.DEFAULT)
+          +
+          +    fun save(speed: Int) {
+          +        val editor = preferences.edit().putInt(lastKey, speed)
+          +        if (speed > FastForwardSpeed.NORMAL) editor.putInt(preferredKey, speed)
+          +        editor.apply()
           +    }
           +
+          +    private fun read(
+          +        key: String,
+          +        default: Int,
+          +    ): Int = preferences.getInt(key, default).takeIf { it in FastForwardSpeed.ALL } ?: default
+          +}
           --- /dev/null
           +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/FastForwardSpeed.kt
           @@ -0,0 +1,13 @@
