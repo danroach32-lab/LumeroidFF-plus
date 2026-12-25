@@ -923,6 +923,205 @@ jobs:
           +</vector>
           PATCH
 
+      - name: Detect Bluetooth gamepads reliably
+        working-directory: lemuroid
+        run: |
+          git apply --unidiff-zero - <<'PATCH'
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/game/MobileGameScreen.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/game/MobileGameScreen.kt
+          @@ -86 +86 @@
+          -        val touchControlsVisibleState = viewModel.isTouchControllerVisible().collectAsState(null)
+          +        val touchControlsVisibleState = remember(viewModel) { viewModel.isTouchControllerVisible() }.collectAsState(null)
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/settings/inputdevices/InputDevicesSettingsScreen.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/mobile/feature/settings/inputdevices/InputDevicesSettingsScreen.kt
+          @@ -22,0 +23 @@
+          +import com.swordfish.lemuroid.app.shared.input.isExternalDevice
+          @@ -66,0 +68 @@
+          +        ConnectedDevicesInfo()
+          @@ -141,0 +144,38 @@
+          +/** What Android reports about each gamepad, to understand why one is not working. */
+          +@Composable
+          +private fun ConnectedDevicesInfo() {
+          +    val devices =
+          +        InputDevice
+          +            .getDeviceIds()
+          +            .toList()
+          +            .mapNotNull { InputDevice.getDevice(it) }
+          +            .filter { it.supportsSource(InputDevice.SOURCE_GAMEPAD) || it.supportsSource(InputDevice.SOURCE_JOYSTICK) }
+          +
+          +    LemuroidSettingsGroup(title = { Text(text = "Controller details") }) {
+          +        devices.forEach { device ->
+          +            val used = device.getLemuroidInputDevice().isSupported()
+          +            val keys =
+          +                device.hasKeys(
+          +                    KeyEvent.KEYCODE_BUTTON_A,
+          +                    KeyEvent.KEYCODE_BUTTON_B,
+          +                    KeyEvent.KEYCODE_BUTTON_X,
+          +                    KeyEvent.KEYCODE_BUTTON_Y,
+          +                    KeyEvent.KEYCODE_BUTTON_START,
+          +                    KeyEvent.KEYCODE_BUTTON_SELECT,
+          +                )
+          +            LemuroidSettingsMenuLink(
+          +                title = { Text(text = device.name) },
+          +                subtitle = {
+          +                    Text(
+          +                        text =
+          +                            "Used: $used, number: ${device.controllerNumber}, external: ${device.isExternalDevice()}, " +
+          +                                "sources: ${Integer.toHexString(device.sources)}, " +
+          +                                "keys: ${keys.joinToString("") { if (it) "1" else "0" }}",
+          +                    )
+          +                },
+          +                onClick = {},
+          +            )
+          +        }
+          +    }
+          +}
+          +
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelInput.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/game/viewmodel/GameViewModelInput.kt
+          @@ -95,2 +95,2 @@
+          -        when (event.source) {
+          -            InputDevice.SOURCE_JOYSTICK -> {
+          +        when {
+          +            event.isFromSource(InputDevice.SOURCE_JOYSTICK) -> {
+          @@ -212,0 +213 @@
+          +        inputDeviceManager.onInputReceived(event.device)
+          @@ -222,0 +224 @@
+          +        inputDeviceManager.onInputReceived(event.device)
+          @@ -330 +332 @@
+          -                    handleGamePadKey(event, port, bindKeyCode, shortcuts[event.device].orEmpty())
+          +                    handleGamePadKey(event, port, bindKeyCode, shortcuts.forDevice(event.device).orEmpty())
+          @@ -334,0 +337,4 @@
+          +    // Android can hand out a new InputDevice for the same gamepad, so compare ids.
+          +    private fun <T> Map<InputDevice, T>.forDevice(device: InputDevice?): T? =
+          +        entries.firstOrNull { it.key.id == device?.id }?.value
+          +
+          @@ -470 +476 @@
+          -                    sendStickMotions(event, it, analogDiagonalBoost[event.device] == true)
+          +                    sendStickMotions(event, it, analogDiagonalBoost.forDevice(event.device) == true)
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/InputDeviceManager.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/InputDeviceManager.kt
+          @@ -4,0 +5,2 @@
+          +import android.os.Handler
+          +import android.os.Looper
+          @@ -22,2 +23,0 @@
+          -import kotlinx.coroutines.flow.onCompletion
+          -import kotlinx.coroutines.flow.onSubscription
+          @@ -41 +41 @@
+          -            }.map { bindings -> { bindings[it] ?: mapOf() } }
+          +            }.map { bindings -> { device -> bindings.entries.firstOrNull { it.key.id == device?.id }?.value ?: mapOf() } }
+          @@ -181,2 +181,5 @@
+          -    fun getGamePadsObservable(): Flow<List<InputDevice>> {
+          -        val result = MutableStateFlow(getAllGamePads())
+          +    // One list shared by the whole process, so that every screen agrees on what is connected.
+          +    private val gamePads: MutableStateFlow<List<InputDevice>> by lazy {
+          +        inputManager.registerInputDeviceListener(gamePadsListener, mainHandler)
+          +        MutableStateFlow(getAllGamePads())
+          +    }
+          @@ -184,5 +187 @@
+          -        val listener =
+          -            object : InputManager.InputDeviceListener {
+          -                override fun onInputDeviceAdded(deviceId: Int) {
+          -                    result.value = getAllGamePads()
+          -                }
+          +    private val mainHandler = Handler(Looper.getMainLooper())
+          @@ -190,3 +189,3 @@
+          -                override fun onInputDeviceChanged(deviceId: Int) {
+          -                    result.value = getAllGamePads()
+          -                }
+          +    private val gamePadsListener =
+          +        object : InputManager.InputDeviceListener {
+          +            override fun onInputDeviceAdded(deviceId: Int) = refreshSoon()
+          @@ -194,4 +193,4 @@
+          -                override fun onInputDeviceRemoved(deviceId: Int) {
+          -                    result.value = getAllGamePads()
+          -                }
+          -            }
+          +            override fun onInputDeviceChanged(deviceId: Int) = refreshSoon()
+          +
+          +            override fun onInputDeviceRemoved(deviceId: Int) = refreshSoon()
+          +        }
+          @@ -199,3 +198,4 @@
+          -        return result
+          -            .onSubscription { inputManager.registerInputDeviceListener(listener, null) }
+          -            .onCompletion { inputManager.unregisterInputDeviceListener(listener) }
+          +    // Wireless gamepads can take a moment to report what they support, so look again later.
+          +    private fun refreshSoon() {
+          +        refreshGamePads()
+          +        REFRESH_DELAYS_MILLIS.forEach { mainHandler.postDelayed(::refreshGamePads, it) }
+          @@ -203,0 +204,12 @@
+          +    private fun refreshGamePads() {
+          +        gamePads.value = getAllGamePads()
+          +    }
+          +
+          +    /** Picks up a gamepad which is clearly being used but was missed when it connected. */
+          +    fun onInputReceived(device: InputDevice?) {
+          +        if (device == null || gamePads.value.any { it.id == device.id }) return
+          +        if (isUsableGamePad(device)) refreshGamePads()
+          +    }
+          +
+          +    fun getGamePadsObservable(): Flow<List<InputDevice>> = gamePads
+          +
+          @@ -237,0 +250,8 @@
+          +        InputDevice
+          +            .getDeviceIds()
+          +            .toList()
+          +            .mapNotNull { InputDevice.getDevice(it) }
+          +            .filter { isUsableGamePad(it) }
+          +            .sortedBy { it.controllerNumber }
+          +
+          +    private fun isUsableGamePad(device: InputDevice): Boolean =
+          @@ -239,8 +259,2 @@
+          -            InputDevice
+          -                .getDeviceIds()
+          -                .map { InputDevice.getDevice(it) }
+          -                .filterNotNull()
+          -                .filter { it.getLemuroidInputDevice().isSupported() }
+          -                .filter { it.name !in BLACKLISTED_DEVICES }
+          -                .sortedBy { it.controllerNumber }
+          -        }.getOrNull() ?: listOf()
+          +            device.name !in BLACKLISTED_DEVICES && device.getLemuroidInputDevice().isSupported()
+          +        }.getOrDefault(false)
+          @@ -257,0 +272,2 @@
+          +        private val REFRESH_DELAYS_MILLIS = listOf(500L, 2000L)
+          +
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/InputUtils.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/InputUtils.kt
+          @@ -2,0 +3 @@
+          +import android.os.Build
+          @@ -23,0 +25,3 @@
+          +
+          +/** True for devices connected over Bluetooth or USB. Unknown before Android 10. */
+          +fun InputDevice.isExternalDevice(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isExternal
+          --- a/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/lemuroiddevice/LemuroidInputDeviceGamePad.kt
+          +++ b/lemuroid-app/src/main/java/com/swordfish/lemuroid/app/shared/input/lemuroiddevice/LemuroidInputDeviceGamePad.kt
+          @@ -10,0 +11 @@
+          +import com.swordfish.lemuroid.app.shared.input.isExternalDevice
+          @@ -42 +43 @@
+          -            if (device.hasKeys(it.keyCode).first()) {
+          +            if (device.isExternalDevice() || device.hasKeys(it.keyCode).first()) {
+          @@ -50 +51,2 @@
+          -    override fun isEnabledByDefault(appContext: Context): Boolean = device.supportsAllKeys(MINIMAL_KEYS_DEFAULT_ENABLED)
+          +    override fun isEnabledByDefault(appContext: Context): Boolean =
+          +        device.isExternalDevice() || device.supportsAllKeys(MINIMAL_KEYS_DEFAULT_ENABLED)
+          @@ -54,7 +56,8 @@
+          -    override fun isSupported(): Boolean =
+          -        sequenceOf(
+          -            device.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD,
+          -            device.supportsAllKeys(MINIMAL_SUPPORTED_KEYS),
+          -            device.isVirtual.not(),
+          -            device.controllerNumber > 0,
+          -        ).all { it }
+          +    // Bluetooth and USB gamepads are trusted right away. The stricter checks are there for phones
+          +    // and handhelds whose built-in buttons or sensors pretend to be a gamepad.
+          +    override fun isSupported(): Boolean {
+          +        val isGamePad = device.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
+          +        if (!isGamePad || device.isVirtual) return false
+          +        return device.isExternalDevice() ||
+          +            (device.controllerNumber > 0 && device.supportsAllKeys(MINIMAL_SUPPORTED_KEYS))
+          +    }
+          PATCH
+
       - name: Fix the audio overrun in the engine
         run: |
           git -C engine apply --unidiff-zero - <<'PATCH'
